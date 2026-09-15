@@ -1,0 +1,24 @@
+{
+  "nanofab": {
+    "default": "default",
+    "accounts": {
+      "default": {
+        "username": "your_nanofab_username",
+        "alias": "默认微纳账号",
+        "user_name": "张三",
+        "cookie_file": "lims_cookie.txt"
+      }
+    }
+  },
+  "polymer": {
+    "default": "default",
+    "accounts": {
+      "default": {
+        "username": "your_polymer_student_id",
+        "alias": "默认高分子账号",
+        "user_name": "张三",
+        "cookie_file": "lims_polymer_cookie.txt"
+      }
+    }
+  }
+}

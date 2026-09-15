@@ -1,0 +1,12 @@
+{
+  "name": "fudan-lims-socket-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Socket.IO protocol 4 / Engine.IO 3 transport for the Python LIMS MCP",
+  "scripts": {"test": "node --test test_socket_bridge.cjs"},
+  "dependencies": {
+    "socket.io-client": "2.5.0",
+    "tough-cookie": "6.0.0"
+  },
+  "devDependencies": {"socket.io": "2.5.1"}
+}
