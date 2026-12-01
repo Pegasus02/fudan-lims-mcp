@@ -17,3 +17,6 @@ node_modules/
 *.svg
 tmp/
 venv/
+
+# Local virtualenvs (also ignore venv/ above)
+.venv/

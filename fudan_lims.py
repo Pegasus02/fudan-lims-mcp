@@ -27,10 +27,65 @@ from urllib.response import addinfourl
 from io import BytesIO
 from datetime import datetime, timedelta
 from reservation_management import ReservationManagement
-from lims_sites import get_site, pace_request
+from lims_sites import get_site, pace_request, POLYMER_PUBLIC_HOSTS
 
 BASE_URL = "https://nanofab.fudan.edu.cn/lims"
 SOCKET_ORIGIN = "https://nanofab.fudan.edu.cn"
+
+def _rewrite_public_polymer_url(url, site):
+    """If an OAuth redirect still points at the public hostname, keep it on the configured base."""
+    if getattr(site, 'key', None) != 'polymer' or not site.base_url:
+        return url
+    configured = urllib.parse.urlsplit(site.base_url)
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.hostname not in POLYMER_PUBLIC_HOSTS:
+        return url
+    if parsed.hostname == configured.hostname:
+        return url
+    return urllib.parse.urlunsplit((
+        configured.scheme or parsed.scheme, configured.netloc, parsed.path,
+        parsed.query, parsed.fragment,
+    ))
+
+
+def _request_url(url, site=None):
+    """Drop URL fragments and rewrite public polymer hosts before any request.
+
+    HTTP proxies must never be given a request-target that contains '#'.
+    urllib's ProxyHandler otherwise forwards SPA redirects such as
+    /uno/#/login?... verbatim, and the proxy returns 404 Not Found.
+    """
+    if site is not None:
+        url = _rewrite_public_polymer_url(url, site)
+    parsed = urllib.parse.urlsplit(url)
+    if not parsed.fragment:
+        return url
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, parsed.query, ''))
+
+
+class _SiteRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, site):
+        self._site = site
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return super().redirect_request(
+            req, fp, code, msg, headers, _request_url(newurl, self._site)
+        )
+
+
+def _opener_for_site(site, cookie_jar, ssl_context):
+    handlers = [
+        urllib.request.HTTPCookieProcessor(cookie_jar),
+        urllib.request.HTTPSHandler(context=ssl_context),
+        _SiteRedirectHandler(site),
+    ]
+    if site.proxy:
+        handlers.append(urllib.request.ProxyHandler({'http': site.proxy, 'https': site.proxy}))
+    elif not site.use_proxy:
+        handlers.append(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers)
+
+
 
 class FudanLIMSClient(ReservationManagement):
     def __init__(self, cookie_file=None, session_cookie=None, site="nanofab", account=None):
@@ -55,11 +110,7 @@ class FudanLIMSClient(ReservationManagement):
 
         self.ctx = ssl.create_default_context()
 
-        self.opener = urllib.request.build_opener(
-            urllib.request.HTTPCookieProcessor(self.cj),
-            urllib.request.HTTPSHandler(context=self.ctx),
-            *([] if self.site.use_proxy else [urllib.request.ProxyHandler({})])
-        )
+        self.opener = _opener_for_site(self.site, self.cj, self.ctx)
         self.headers = {
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
             "Referer": f"{self.base_url}/"
@@ -91,11 +142,7 @@ class FudanLIMSClient(ReservationManagement):
         for cookie in self.cj:
             if cookie.name != self.site.session_cookie:
                 fresh_jar.set_cookie(cookie)
-        fresh_opener = urllib.request.build_opener(
-            urllib.request.HTTPCookieProcessor(fresh_jar),
-            urllib.request.HTTPSHandler(context=self.ctx),
-            *([] if self.site.use_proxy else [urllib.request.ProxyHandler({})])
-        )
+        fresh_opener = _opener_for_site(self.site, fresh_jar, self.ctx)
         request = urllib.request.Request(
             f"{self.base_url}/!equipments",
             headers=dict(self.headers),
@@ -153,6 +200,7 @@ class FudanLIMSClient(ReservationManagement):
         request_headers = dict(self.headers)
         request_headers.update(headers or {})
         body = data.encode("utf-8") if isinstance(data, str) else data
+        url = _request_url(url, getattr(self, "site", None))
         request = urllib.request.Request(url, data=body, headers=request_headers, method=method)
         try:
             response = self.opener.open(request, timeout=timeout)
@@ -304,6 +352,8 @@ class FudanLIMSClient(ReservationManagement):
                 "Referer": f"{self.base_url}/!equipments/equipment/index.{equipment_id}.reserv",
             },
         }
+        if getattr(self.site, "proxy", None):
+            request["proxy"] = self.site.proxy
         self._last_socket_transport = "socket.io-client/polling"
         self._last_socket_upgrade_error = None
         try:
@@ -957,11 +1007,15 @@ class FudanLIMSClient(ReservationManagement):
             if socket_context is None:
                 return None, context_message
             expected_user_id = str(socket_context["form"]["currentUserId"])
+            socket_overrides = {"cal_week_rel": calendar_params.get("cal_week_rel")}
+            if submit_data.get("captcha"):
+                # The queue form from the submit script may omit the solved captcha.
+                socket_overrides["captcha"] = submit_data["captcha"]
             socket_reply, socket_message = self._run_socket_reservation(
                 script,
                 equipment_id,
                 ajax_headers,
-                form_overrides={"cal_week_rel": calendar_params.get("cal_week_rel")},
+                form_overrides=socket_overrides,
             )
             if socket_reply is None:
                 transport = getattr(self, "_last_socket_transport", "未知传输")

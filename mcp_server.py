@@ -230,7 +230,7 @@ def _handle_tool_call(name, args):
         if name == 'lims_list_sites':
             return {'status': 'success', 'default_site': DEFAULT_SITE, 'sites': [
                 {'site': s.key, 'name': s.name, 'url': s.base_url,
-                 'verification': '已实测预约及取消；修改保存未实测' if s.key == 'nanofab' else '已实测登录、搜索、个人预约、排期及人工验证码新增预约；修改、取消写入未实测'} for s in SITES.values()]}
+                 'verification': '已实测预约及取消；修改保存未实测' if s.key == 'nanofab' else '已实测登录、搜索、个人预约、排期及人工验证码新增预约；修改、取消写入未实测', 'proxy': s.proxy or None} for s in (get_site(k) for k in SITES)]}
 
         if name == 'lims_list_accounts':
             return {'status': 'success', 'data': lims_accounts.list_accounts(args.get('site'))}

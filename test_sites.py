@@ -4,16 +4,29 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
-from fudan_lims import FudanLIMSClient
+from fudan_lims import FudanLIMSClient, _request_url, _rewrite_public_polymer_url
 from reservation_management import ReservationManagement
 from lims_sites import get_site
 from uno_auth import login_uno
 from test_reservation_management import HEADER, card, MemoryClient
 import mcp_server
 
-LOGIN = '<a href="http://www.polymerpicc.fudan.edu.cn/uno/oauth/authorize?client_id=fudan-lims&amp;redirect_uri=http%3A%2F%2Fwww.polymerpicc.fudan.edu.cn%2Flims%2Ffudan%2Flogin%2Fauth%3Fsource%3Dgateway">登录</a>'
+
+def _polymer_origin():
+    parsed = urlsplit(get_site('polymer').base_url)
+    return parsed.scheme + '://' + parsed.netloc
+
+
+def _polymer_login_html(callback_origin=None):
+    origin = _polymer_origin()
+    callback = (callback_origin or origin) + '/lims/fudan/login/auth?source=gateway'
+    href = origin + '/uno/oauth/authorize?client_id=fudan-lims&amp;redirect_uri=' + quote(callback, safe='')
+    return '<a href="' + href + '">登录</a>'
+
+
+LOGIN = _polymer_login_html()
 
 
 class SiteTests(unittest.TestCase):
@@ -83,24 +96,25 @@ class SiteTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             client = FudanLIMSClient(os.path.join(folder, 'cookies'), site='polymer')
             responses = [(200, '<html>UNO</html>'), (200, '-----BEGIN PUBLIC KEY-----\nfake\n'),
-                         (200, json.dumps({'accessToken': 'test-token'})), (200, 'LIMS')]
+                         (200, '{}'), (200, json.dumps({'accessToken': 'test-token'})), (200, 'LIMS')]
             with patch.object(client, '_absolute_request', side_effect=responses) as request, \
                  patch.object(client, 'check_logged_in', return_value=True), \
                  patch('uno_auth.shutil.which', return_value='/node'), \
                  patch('uno_auth.subprocess.run', return_value=subprocess.CompletedProcess([], 0, b'encrypted-test', b'')) as encrypt:
                 ok, _ = login_uno(client, 'test-user', 'test-password', LOGIN)
             self.assertTrue(ok)
-            login_data = json.loads(request.call_args_list[2].kwargs['data'])
+            login_data = json.loads(request.call_args_list[3].kwargs['data'])
             self.assertEqual(login_data['password'], 'encrypted-test')
             self.assertEqual(login_data['key'], 'database')
+            self.assertNotIn('verification_code', login_data)
             self.assertNotIn('test-password', str(encrypt.call_args.args))
-            sign = request.call_args_list[3].args[1]
+            sign = request.call_args_list[4].args[1]
             self.assertEqual(parse_qs(urlsplit(sign).query)['client_id'], ['fudan-lims'])
 
     def test_uno_never_sends_credentials_to_other_callback(self):
         with tempfile.TemporaryDirectory() as folder:
             client = FudanLIMSClient(os.path.join(folder, 'cookies'), site='polymer')
-            other = LOGIN.replace('redirect_uri=http%3A%2F%2Fwww.polymerpicc.fudan.edu.cn', 'redirect_uri=http%3A%2F%2Fother.example')
+            other = _polymer_login_html('http://other.example')
             with patch.object(client, '_absolute_request') as request:
                 ok, _ = login_uno(client, 'user', 'test-password', other)
             self.assertFalse(ok)
@@ -110,9 +124,84 @@ class SiteTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             client = FudanLIMSClient(os.path.join(folder, 'cookies'), site='polymer')
             with patch.object(client, '_absolute_request', side_effect=[(200, ''), (200, '-----BEGIN PUBLIC KEY-----'),
-                (200, json.dumps({'accessToken': 'test', 'needChangePassword': True}))]) as request, \
+                (200, '{}'), (200, json.dumps({'accessToken': 'test', 'needChangePassword': True}))]) as request, \
                 patch('uno_auth.shutil.which', return_value='/node'), \
                 patch('uno_auth.subprocess.run', return_value=subprocess.CompletedProcess([], 0, b'encrypted', b'')):
                 ok, _ = login_uno(client, 'user', 'test-password', LOGIN)
             self.assertFalse(ok)
-            self.assertEqual(request.call_count, 3)
+            self.assertEqual(request.call_count, 4)
+
+
+
+    def test_uno_includes_solved_captcha_on_login(self):
+        with tempfile.TemporaryDirectory() as folder:
+            client = FudanLIMSClient(os.path.join(folder, 'cookies'), site='polymer')
+            captcha = json.dumps({'code': 'data:image/jpeg;base64,QQ==', 'signature': 'sig-test'})
+            responses = [(200, '<html>UNO</html>'), (200, '-----BEGIN PUBLIC KEY-----\nfake\n'),
+                         (200, captcha), (200, json.dumps({'accessToken': 'test-token'})), (200, 'LIMS')]
+            with patch.object(client, '_absolute_request', side_effect=responses) as request, \
+                 patch.object(client, 'check_logged_in', return_value=True), \
+                 patch('uno_auth.shutil.which', return_value='/node'), \
+                 patch('uno_auth.subprocess.run', return_value=subprocess.CompletedProcess([], 0, b'encrypted-test', b'')), \
+                 patch('uno_auth.solve_captcha_image', return_value='ABCD'):
+                ok, _ = login_uno(client, 'test-user', 'test-password', LOGIN)
+            self.assertTrue(ok)
+            login_data = json.loads(request.call_args_list[3].kwargs['data'])
+            self.assertEqual(login_data['verification_code'], 'ABCD')
+            self.assertEqual(login_data['signature'], 'sig-test')
+            origin = _polymer_origin()
+            self.assertEqual(request.call_args_list[2].args[1], origin + '/gapper/gateway/captcha')
+
+
+
+    def test_socket_bridge_request_includes_site_proxy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            client = FudanLIMSClient(os.path.join(folder, 'cookies'), site='polymer')
+            captured = {}
+            def fake_run(args, input=None, stdout=None, stderr=None, timeout=None):
+                captured['payload'] = json.loads(input.decode('utf-8'))
+                body = json.dumps({'reply': {'success': True, 'uuid': 'u1'}, 'cookies': [], 'trace': []}).encode()
+                return subprocess.CompletedProcess(args, 0, body, b'')
+            with patch('fudan_lims.shutil.which', return_value='/node'), \
+                 patch('fudan_lims.subprocess.run', side_effect=fake_run):
+                reply, message = client._exchange_socket_event(
+                    {'path': '/socket.iov2', 'query': {'userId': '1'}, 'ticket': 't'},
+                    '{"uuid":"u1"}', 88)
+            self.assertEqual(message, 'OK')
+            self.assertEqual(reply['uuid'], 'u1')
+            self.assertEqual(captured['payload']['origin'], client.socket_origin)
+            self.assertEqual(captured['payload']['proxy'], get_site('polymer').proxy)
+
+    def test_socket_bridge_request_omits_proxy_for_direct_sites(self):
+        with tempfile.TemporaryDirectory() as folder:
+            client = FudanLIMSClient(os.path.join(folder, 'cookies'), site='nanofab')
+            captured = {}
+            def fake_run(args, input=None, stdout=None, stderr=None, timeout=None):
+                captured['payload'] = json.loads(input.decode('utf-8'))
+                body = json.dumps({'reply': {'success': True, 'uuid': 'u1'}, 'cookies': [], 'trace': []}).encode()
+                return subprocess.CompletedProcess(args, 0, body, b'')
+            with patch('fudan_lims.shutil.which', return_value='/node'), \
+                 patch('fudan_lims.subprocess.run', side_effect=fake_run):
+                client._exchange_socket_event(
+                    {'path': '/socket.iov2', 'query': {'userId': '1'}, 'ticket': 't'},
+                    '{"uuid":"u1"}', 50)
+            self.assertNotIn('proxy', captured['payload'])
+
+    def test_request_url_strips_fragment_and_rewrites_public_host(self):
+        site = get_site('polymer')
+        configured = urlsplit(site.base_url)
+        url = 'http://www.polymerpicc.fudan.edu.cn/uno/#/login?mode=oauth&client_id=fudan-lims'
+        prepared = _request_url(url, site)
+        parsed = urlsplit(prepared)
+        self.assertEqual(parsed.scheme, configured.scheme)
+        self.assertEqual(parsed.hostname, configured.hostname)
+        self.assertEqual(parsed.path, '/uno/')
+        self.assertEqual(parsed.query, '')
+        self.assertEqual(parsed.fragment, '')
+        # Hash-router query lives in the fragment; only the document path is requested.
+        kept = _request_url('http://10.158.166.2/path?a=1#frag', site)
+        self.assertEqual(kept, 'http://10.158.166.2/path?a=1')
+        # Rewrite helper still preserves fragment; _request_url is what the opener uses.
+        rewritten = _rewrite_public_polymer_url(url, site)
+        self.assertTrue(urlsplit(rewritten).fragment.startswith('/login'))
+

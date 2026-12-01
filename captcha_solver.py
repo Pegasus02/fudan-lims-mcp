@@ -15,8 +15,46 @@ import tempfile
 import xml.etree.ElementTree as ET
 from typing import Optional
 
-WORKSPACE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-VENV_PYTHON = os.environ.get("LIMS_VENV_PYTHON") or os.path.join(WORKSPACE_ROOT, "venv", "bin", "python3")
+REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
+WORKSPACE_ROOT = os.path.dirname(REPO_ROOT)
+_VENV_CANDIDATES = [
+    os.environ.get("LIMS_VENV_PYTHON"),
+    os.path.join(REPO_ROOT, ".venv", "bin", "python"),
+    os.path.join(REPO_ROOT, ".venv", "bin", "python3"),
+    os.path.join(WORKSPACE_ROOT, "venv", "bin", "python3"),
+]
+VENV_PYTHON = next((path for path in _VENV_CANDIDATES if path and os.path.exists(path)), _VENV_CANDIDATES[-1])
+
+
+
+def _render_svg_to_png(svg_str: str, svg_path: str, dest_png: str) -> bool:
+    """Rasterize one character SVG. Prefer macOS sips, then cairosvg, then rsvg-convert."""
+    sips_bin = shutil.which("sips") or "/usr/bin/sips"
+    if os.path.exists(sips_bin):
+        proc = subprocess.run(
+            [sips_bin, "-s", "format", "png", svg_path, "--out", dest_png],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if proc.returncode == 0 and os.path.exists(dest_png):
+            return True
+    try:
+        import cairosvg
+        cairosvg.svg2png(bytestring=svg_str.encode("utf-8"), write_to=dest_png)
+        if os.path.exists(dest_png):
+            return True
+    except Exception:
+        pass
+    rsvg = shutil.which("rsvg-convert")
+    if rsvg:
+        proc = subprocess.run(
+            [rsvg, "-f", "png", "-o", dest_png, svg_path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if proc.returncode == 0 and os.path.exists(dest_png):
+            return True
+    return False
 
 
 def _solve_with_ddddocr(svg_str: str) -> Optional[str]:
@@ -53,9 +91,6 @@ def _solve_with_ddddocr(svg_str: str) -> Optional[str]:
         return None
 
     ocr = ddddocr.DdddOcr(show_ad=False)
-    sips_bin = shutil.which("sips") or "/usr/bin/sips"
-    if not os.path.exists(sips_bin):
-        return None
 
     chars = []
     with tempfile.TemporaryDirectory(prefix="lims-ocr-") as tmpdir:
@@ -79,12 +114,7 @@ def _solve_with_ddddocr(svg_str: str) -> Optional[str]:
             with open(tmp_svg, "w", encoding="utf-8") as f:
                 f.write(single_svg)
 
-            proc = subprocess.run(
-                [sips_bin, "-s", "format", "png", tmp_svg, "--out", tmp_png],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            if proc.returncode != 0 or not os.path.exists(tmp_png):
+            if not _render_svg_to_png(single_svg, tmp_svg, tmp_png):
                 return None
 
             try:
@@ -107,7 +137,57 @@ def _solve_with_ddddocr(svg_str: str) -> Optional[str]:
 
     result = "".join(chars)
     if len(result) == 4 and result.isalnum():
+        # Preserve case; some challenges mix uppercase letters and lowercase lookalikes.
         return result
+    return None
+
+
+
+def _ocr_image_bytes(image_bytes: bytes) -> Optional[str]:
+    try:
+        import ddddocr
+    except ImportError:
+        return None
+    try:
+        ocr = ddddocr.DdddOcr(show_ad=False)
+        raw = ocr.classification(image_bytes) or ""
+    except Exception:
+        return None
+    cleaned = re.sub(r"[^A-Za-z0-9]", "", raw).upper()
+    if len(cleaned) == 4:
+        return cleaned
+    return None
+
+
+def solve_captcha_image(image_bytes: bytes) -> Optional[str]:
+    """Solve a raster UNO/JPEG captcha. Returns a 4-character code or None."""
+    if not image_bytes or not isinstance(image_bytes, (bytes, bytearray)):
+        return None
+    image_bytes = bytes(image_bytes)
+    code = _ocr_image_bytes(image_bytes)
+    if code:
+        return code
+    if os.path.exists(VENV_PYTHON) and os.path.abspath(sys.executable) != os.path.abspath(VENV_PYTHON):
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".img", delete=False) as tmp:
+                tmp.write(image_bytes)
+                tmp_path = tmp.name
+            try:
+                proc = subprocess.run(
+                    [VENV_PYTHON, __file__, "--image", tmp_path],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                output = proc.stdout.strip()
+                cleaned = re.sub(r"[^A-Za-z0-9]", "", output).upper()
+                if len(cleaned) == 4:
+                    return cleaned
+            finally:
+                if os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
+        except Exception:
+            pass
     return None
 
 
@@ -135,11 +215,13 @@ def solve_captcha_svg(svg_str: str) -> Optional[str]:
                     [VENV_PYTHON, __file__, tmp_path],
                     capture_output=True,
                     text=True,
-                    timeout=10,
+                    timeout=20,
                 )
                 output = proc.stdout.strip()
-                if output and len(output) == 4 and output.isalnum():
-                    return output
+                # ddddocr may print warnings before the code; take the last 4-char token.
+                token = next((part for part in reversed(output.split()) if len(part) == 4 and part.isalnum()), '')
+                if token:
+                    return token
             finally:
                 if os.path.exists(tmp_path):
                     os.unlink(tmp_path)
@@ -158,11 +240,18 @@ def solve_captcha_file(file_path: str) -> Optional[str]:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
+    if len(sys.argv) < 2 or (sys.argv[1] == "--image" and len(sys.argv) < 3):
         print("Usage: python3 captcha_solver.py <path_to_svg_file>")
+        print("       python3 captcha_solver.py --image <path_to_image>")
         sys.exit(1)
-    target = sys.argv[1]
-    res = solve_captcha_file(target)
+    if sys.argv[1] == "--image":
+        target = sys.argv[2]
+        if not os.path.exists(target):
+            sys.exit(1)
+        with open(target, "rb") as f:
+            res = _ocr_image_bytes(f.read())
+    else:
+        res = solve_captcha_file(sys.argv[1])
     if res:
         print(res)
         sys.exit(0)
