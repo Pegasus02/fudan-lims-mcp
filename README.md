@@ -96,7 +96,8 @@ HTTP 请求统一维护 Cookie，正确接收重定向和错误响应中的更�
 ## 凭证安全
 
 - `lims_cookie.txt`、`lims_*_cookie.txt` 和 `.env*` 已加入 `.gitignore`，不要提交到版本库。
-- 示例脚本不再包含默认账号或密码；会优先复用现有 Cookie，否则从 `LIMS_USERNAME` / `LIMS_PASSWORD` 环境变量或交互输入获取凭证。
+- 两个站点的密码分开：微纳使用 `LIMS_NANOFAB_PASSWORD`，高分子使用 `LIMS_PASSWORD`（或 `LIMS_POLYMER_PASSWORD`）。共用账号可用 `LIMS_USERNAME`，也可分别设置 `LIMS_NANOFAB_USERNAME` / `LIMS_POLYMER_USERNAME`。`lims_login` 在未传入账密时按站点读取这些变量。密码只从环境变量或交互输入获取，不写入仓库、日志或 Cookie 文件。
+- 示例脚本不再包含默认账号或密码；会优先复用现有 Cookie，否则从上述环境变量或交互输入获取凭证。
 ## 预约验证码（智能识别与人工兜底）
 
 高分子平台在提交预约时存在验证码机制：

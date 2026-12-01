@@ -92,6 +92,12 @@ class SiteTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             FudanLIMSClient(site='not-a-site')
 
+    def test_nanofab_is_direct_and_ignores_env_proxy(self):
+        site = get_site('nanofab')
+        self.assertEqual(site.base_url, 'https://nanofab.fudan.edu.cn/lims')
+        self.assertFalse(site.use_proxy)
+        self.assertEqual(site.proxy, '')
+
     def test_uno_encrypts_password_and_follows_verified_callback(self):
         with tempfile.TemporaryDirectory() as folder:
             client = FudanLIMSClient(os.path.join(folder, 'cookies'), site='polymer')

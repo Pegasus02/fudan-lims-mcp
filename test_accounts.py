@@ -129,6 +129,65 @@ class MultiAccountTests(unittest.TestCase):
             })
             self.assertEqual(allowed['status'], 'success')
 
+    def test_credentials_from_env_keeps_site_passwords_separate(self):
+        env = {
+            'LIMS_USERNAME': 'shared-user',
+            'LIMS_PASSWORD': 'polymer-secret',
+            'LIMS_NANOFAB_PASSWORD': 'nanofab-secret',
+        }
+        with patch.dict(os.environ, env, clear=False):
+            for key in ('LIMS_NANOFAB_USERNAME', 'LIMS_POLYMER_USERNAME', 'LIMS_POLYMER_PASSWORD'):
+                os.environ.pop(key, None)
+            n_user, n_pass = lims_accounts.credentials_from_env('nanofab')
+            p_user, p_pass = lims_accounts.credentials_from_env('polymer')
+        self.assertEqual(n_user, 'shared-user')
+        self.assertEqual(p_user, 'shared-user')
+        self.assertEqual(n_pass, 'nanofab-secret')
+        self.assertEqual(p_pass, 'polymer-secret')
+        self.assertNotEqual(n_pass, p_pass)
+
+        with patch.dict(os.environ, {
+            'LIMS_NANOFAB_USERNAME': 'nano-user',
+            'LIMS_POLYMER_USERNAME': 'poly-user',
+            'LIMS_USERNAME': 'shared-user',
+            'LIMS_NANOFAB_PASSWORD': 'nanofab-secret',
+            'LIMS_POLYMER_PASSWORD': 'polymer-override',
+            'LIMS_PASSWORD': 'polymer-secret',
+        }, clear=False):
+            self.assertEqual(lims_accounts.credentials_from_env('nanofab'), ('nano-user', 'nanofab-secret'))
+            self.assertEqual(lims_accounts.credentials_from_env('polymer'), ('poly-user', 'polymer-override'))
+
+        with patch.dict(os.environ, {'LIMS_USERNAME': 'shared-user', 'LIMS_PASSWORD': 'polymer-secret'}, clear=False):
+            os.environ.pop('LIMS_NANOFAB_PASSWORD', None)
+            os.environ.pop('LIMS_NANOFAB_USERNAME', None)
+            user, password = lims_accounts.credentials_from_env('nanofab')
+            self.assertEqual(user, 'shared-user')
+            self.assertEqual(password, '')
+
+    def test_mcp_login_reads_nanofab_password_from_env(self):
+        login = Mock(return_value=(True, '登录成功'))
+        login_client = Mock()
+        login_client.login = login
+        login_client.cookie_file = os.path.join(self.temp_dir.name, 'lims_cookie.txt')
+        login_client._get.return_value = (200, '<div class="sidebar_current_user"><span class="name"><a>测试用户</a></span></div>')
+        env = {
+            'LIMS_USERNAME': 'shared-user',
+            'LIMS_PASSWORD': 'polymer-secret',
+            'LIMS_NANOFAB_PASSWORD': 'nanofab-secret',
+        }
+        with patch.dict(os.environ, env, clear=False), \
+             patch.object(mcp_server, 'get_client', return_value=login_client) as factory, \
+             patch.object(lims_accounts, 'register_account') as register:
+            for key in ('LIMS_NANOFAB_USERNAME', 'LIMS_POLYMER_USERNAME', 'LIMS_POLYMER_PASSWORD'):
+                os.environ.pop(key, None)
+            result = mcp_server.handle_tool_call('lims_login', {'site': 'nanofab'})
+        self.assertEqual(result['status'], 'success')
+        factory.assert_any_call('nanofab', account='shared-user')
+        login.assert_called_once_with('shared-user', 'nanofab-secret')
+        self.assertEqual(login.call_args[0][1], 'nanofab-secret')
+        self.assertNotEqual(login.call_args[0][1], 'polymer-secret')
+        register.assert_called_once()
+
 
 if __name__ == '__main__':
     unittest.main()

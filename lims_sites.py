@@ -55,7 +55,7 @@ def _polymer_site():
 
 SITES = {
     'nanofab': Site('nanofab', '复旦微纳加工平台', 'https://nanofab.fudan.edu.cn/lims',
-                    'session_lims2_cf-lite_fudanphys', 'lims_cookie.txt'),
+                    'session_lims2_cf-lite_fudanphys', 'lims_cookie.txt', False),
     'polymer': Site('polymer', '复旦大学高分子科学系', PUBLIC_POLYMER_BASE,
                    'session_lims2_cf-lite_fudan_gao', 'lims_polymer_cookie.txt', False, 0.4),
 }

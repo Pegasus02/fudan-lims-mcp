@@ -10,6 +10,7 @@ import getpass
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fudan_lims import FudanLIMSClient
+from lims_accounts import credentials_from_env
 
 equipment_id = 50  # RIE-10NR
 start_time = "2026-09-15 15:30:00"
@@ -20,8 +21,11 @@ cookie_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lims_coo
 client = FudanLIMSClient(cookie_file=cookie_file)
 
 if not client.check_logged_in():
-    username = os.environ.get("LIMS_USERNAME") or input("LIMS 账号: ").strip()
-    password = os.environ.get("LIMS_PASSWORD") or getpass.getpass("LIMS 密码: ")
+    username, password = credentials_from_env("nanofab")
+    if not username:
+        username = input("LIMS 账号: ").strip()
+    if not password:
+        password = getpass.getpass("LIMS 密码: ")
     print(f"[*] 正在登录复旦微纳加工平台 (账号: {username})...")
     ok, msg = client.login(username, password)
     if not ok:

@@ -108,12 +108,11 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "username": {"type": "string", "description": "LIMS登录账号/学工号"},
-                "password": {"type": "string", "description": "LIMS登录密码"},
+                "username": {"type": "string", "description": "LIMS登录账号/学工号。省略时使用 LIMS_NANOFAB_USERNAME 或 LIMS_POLYMER_USERNAME，否则 LIMS_USERNAME"},
+                "password": {"type": "string", "description": "LIMS登录密码。省略时微纳使用 LIMS_NANOFAB_PASSWORD，高分子使用 LIMS_POLYMER_PASSWORD 或 LIMS_PASSWORD。密码不回显、不落盘"},
                 "alias": {"type": "string", "description": "账号别名，例如'张三'、'主账号'等（可选）"},
                 "set_default": {"type": "boolean", "description": "是否设为该站点的默认账号，默认为 true"}
-            },
-            "required": ["username", "password"]
+            }
         }
     },
     {
@@ -297,10 +296,17 @@ def _handle_tool_call(name, args):
         elif name == "lims_login":
             username = args.get("username", "").strip()
             password = args.get("password", "").strip()
+            env_user, env_password = lims_accounts.credentials_from_env(selected)
+            username = username or env_user
+            password = password or env_password
             alias = args.get("alias", "").strip() or None
             set_default = args.get("set_default", True)
             if not username or not password:
-                return {"status": "error", "message": "账号和密码不能为空"}
+                if selected == 'nanofab':
+                    hint = '请提供账号和密码，或设置 LIMS_USERNAME（或 LIMS_NANOFAB_USERNAME）和 LIMS_NANOFAB_PASSWORD'
+                else:
+                    hint = '请提供账号和密码，或设置 LIMS_USERNAME（或 LIMS_POLYMER_USERNAME）和 LIMS_PASSWORD（或 LIMS_POLYMER_PASSWORD）'
+                return {"status": "error", "message": hint}
             login_client = get_client(selected, account=username)
             ok, msg = login_client.login(username, password)
             if ok:

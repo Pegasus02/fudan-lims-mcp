@@ -21,6 +21,24 @@ def _sanitize_filename(name: str) -> str:
     return re.sub(r'[^a-zA-Z0-9_\-\.]', '_', name)
 
 
+def credentials_from_env(site_key: str) -> Tuple[str, str]:
+    """Return (username, password) from site-specific environment variables.
+
+    Passwords are never logged or returned to callers except as this tuple.
+    The nanofab site uses only LIMS_NANOFAB_PASSWORD; it does not fall back
+    to LIMS_PASSWORD, which is reserved for polymer.
+    """
+    if site_key not in SITES:
+        raise ValueError('未知站点，请使用 nanofab 或 polymer')
+    if site_key == 'nanofab':
+        username = (os.environ.get('LIMS_NANOFAB_USERNAME') or os.environ.get('LIMS_USERNAME') or '').strip()
+        password = (os.environ.get('LIMS_NANOFAB_PASSWORD') or '').strip()
+    else:
+        username = (os.environ.get('LIMS_POLYMER_USERNAME') or os.environ.get('LIMS_USERNAME') or '').strip()
+        password = (os.environ.get('LIMS_POLYMER_PASSWORD') or os.environ.get('LIMS_PASSWORD') or '').strip()
+    return username, password
+
+
 def load_accounts_data() -> dict:
     with _lock:
         if os.path.exists(ACCOUNTS_FILE):
